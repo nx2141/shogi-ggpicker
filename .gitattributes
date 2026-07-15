@@ -1,0 +1,7 @@
+# 改行コードを LF に統一(Windows でも CRLF 警告を出さない)
+* text=auto eol=lf
+
+# バイナリ扱い(改行変換しない)
+*.png binary
+*.jpg binary
+*.gif binary
