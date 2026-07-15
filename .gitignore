@@ -1,0 +1,12 @@
+# 棋譜データ(入力・出力とも大容量なので管理対象外)
+/source/
+/gg/
+
+# 実行のたびに再生成される判定レポート
+/ggpicker_report.csv
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
