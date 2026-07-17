@@ -14,7 +14,7 @@
     R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY,
     R2_BUCKET_NAME, R2_PUBLIC_URL
 
-デフォルトのアップロード先キー: kifu/2026/<ファイル名>
+デフォルトのアップロード先キー: kifu/<ファイル名>
 """
 
 import argparse
@@ -120,7 +120,7 @@ def object_exists(client, bucket: str, key: str) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description="gg/ の CSA棋譜を Cloudflare R2 にアップロード")
     parser.add_argument("--source", default="gg", help="アップロード元フォルダ(既定: gg)")
-    parser.add_argument("--prefix", default="kifu/2026/", help="R2上のキー接頭辞(既定: kifu/2026/)")
+    parser.add_argument("--prefix", default="kifu/", help="R2上のキー接頭辞(既定: kifu/)")
     parser.add_argument("--env-file", default=".env.local", help="環境変数ファイル(既定: .env.local)")
     parser.add_argument("--workers", type=int, default=8, help="並列アップロード数(既定: 8)")
     parser.add_argument("--dry-run", action="store_true", help="アップせず対象一覧のみ表示")
