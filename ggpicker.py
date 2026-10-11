@@ -14,6 +14,10 @@
     3. レーティング差 : 差が max-rating-diff(200) 超は除外
     4. 最低レート     : 両者のレートが min-rating(4000) 以上であること。
                         レート不明のファイルも除外
+       ※対抗形(居飛車vs振り飛車)は強いAIほど出にくいため、3・4を
+         furi-max-rating-diff(300) / furi-min-rating(3500) に緩める。
+         振り飛車 = 40手以内に初期位置の飛車が自陣の段で5筋より左
+         (中飛車含む)へ動いたもの。相振り飛車は緩めない
     5. 評価値カバレッジ: 評価値付きの手が min-eval-coverage(50%) 未満の棋譜は
                         品質検証不能として除外
     6. 接戦の持続     : 評価値(floodgateでは先手視点で統一)が±800を超えて
@@ -62,6 +66,8 @@ RATE_RE = re.compile(r"^'(black|white)_rate:.*:([\d.]+)\s*$")
 EVAL_RE = re.compile(r"^'\*\*\s+(-?\d+)(\s+\S+)?")
 
 DEDUP_PREFIX_MOVES = 24  # 重複判定に使う序盤の手数
+FURI_DETECT_MOVES = 40   # 振り飛車判定に使う序盤の手数
+STYLE_NAMES = {"ibisha": "相居飛車", "taikou": "対抗形", "aifuri": "相振り"}
 
 
 def parse_csa(path):
@@ -79,11 +85,14 @@ def parse_csa(path):
         "players": ["", ""],
         "opening": [],           # 重複判定用の序盤の指し手
         "max_shuffle": 1,        # 同じ駒の連続往復の最長手数
+        "style": "ibisha",       # 戦型: ibisha(相居飛車) / taikou(対抗形) / aifuri(相振り)
     }
     marker_result = None
     mover = None
     last_move = {}               # 手番ごとの直前の (移動元, 移動先, 駒)
     shuffle_run = {"+": 1, "-": 1}
+    rook_sq = {"+": "28", "-": "82"}  # 初期位置から追跡している飛車の位置
+    furi = {"+": False, "-": False}
 
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -102,6 +111,17 @@ def parse_csa(path):
                     else:
                         shuffle_run[mover] = 1
                     last_move[mover] = (frm, to, piece)
+                    # 序盤に飛車が自陣の段で5筋より左(中飛車含む)へ動いたら振り飛車
+                    if info["moves"] <= FURI_DETECT_MOVES:
+                        other = "-" if mover == "+" else "+"
+                        if rook_sq[other] == to:
+                            rook_sq[other] = None  # 飛車が取られた
+                        if piece == "HI" and frm == rook_sq[mover]:
+                            rook_sq[mover] = to
+                            file, rank = int(to[0]), int(to[1])
+                            if (mover == "+" and rank == 8 and file >= 5) or \
+                               (mover == "-" and rank == 2 and file <= 5):
+                                furi[mover] = True
                     if len(info["opening"]) < DEDUP_PREFIX_MOVES:
                         info["opening"].append(line.strip())
             elif c == "'":
@@ -127,6 +147,10 @@ def parse_csa(path):
 
     if info["result"] is None:
         info["result"] = marker_result or "unknown"
+    if furi["+"] and furi["-"]:
+        info["style"] = "aifuri"
+    elif furi["+"] or furi["-"]:
+        info["style"] = "taikou"
     return info
 
 
@@ -166,13 +190,18 @@ def judge(info, args, seen_openings):
     if args.max_moves and info["moves"] > args.max_moves:
         return False, f"too_long({info['moves']})"
     br, wr = info["black_rate"], info["white_rate"]
-    if args.max_rating_diff and br is not None and wr is not None:
-        if abs(br - wr) > args.max_rating_diff:
+    # 対抗形は強いAIほど出にくいので、レート条件を緩めて出現頻度を上げる
+    if info["style"] == "taikou":
+        max_rating_diff, min_rating = args.furi_max_rating_diff, args.furi_min_rating
+    else:
+        max_rating_diff, min_rating = args.max_rating_diff, args.min_rating
+    if max_rating_diff and br is not None and wr is not None:
+        if abs(br - wr) > max_rating_diff:
             return False, f"rating_diff({abs(br - wr):.0f})"
-    if args.min_rating:
+    if min_rating:
         if br is None or wr is None:
             return False, "no_rating"
-        if min(br, wr) < args.min_rating:
+        if min(br, wr) < min_rating:
             return False, f"low_rating({min(br, wr):.0f})"
 
     evals = info["evals"]
@@ -212,6 +241,10 @@ def main():
                     help="許容レート差。0で無効 (default: 200)")
     ap.add_argument("--min-rating", type=float, default=4000,
                     help="両者の最低レート。0で無効 (default: 4000)")
+    ap.add_argument("--furi-max-rating-diff", type=float, default=300,
+                    help="対抗形(居飛車vs振り飛車)の許容レート差。0で無効 (default: 300)")
+    ap.add_argument("--furi-min-rating", type=float, default=3500,
+                    help="対抗形(居飛車vs振り飛車)の両者の最低レート。0で無効 (default: 3500)")
     ap.add_argument("--min-eval-coverage", type=float, default=0.5,
                     help="評価値が付いている手の最低割合。0で無効 (default: 0.5)")
     ap.add_argument("--decisive-move", type=int, default=90,
@@ -248,6 +281,7 @@ def main():
     stats = {}
     seen_openings = set()
     picked = 0
+    picked_styles = {}
     total = len(files)
 
     for i, path in enumerate(files, 1):
@@ -257,7 +291,7 @@ def main():
         except OSError as e:
             is_gg, reason = False, f"read_error({e})"
             info = {"moves": 0, "result": "?", "black_rate": None, "white_rate": None,
-                    "max_shuffle": ""}
+                    "max_shuffle": "", "style": ""}
 
         key = "gg" if is_gg else reason.split("(")[0]
         stats[key] = stats.get(key, 0) + 1
@@ -265,6 +299,7 @@ def main():
         out_name = ""
         if is_gg:
             picked += 1
+            picked_styles[info["style"]] = picked_styles.get(info["style"], 0) + 1
             out_name = f"{picked}.csa"  # 連番ファイル名 (1.csa, 2.csa, ...)
             if not args.dry_run:
                 dest = dst_dir / out_name
@@ -278,7 +313,7 @@ def main():
                 path.name, out_name, "gg" if is_gg else "reject", reason,
                 info["moves"], info["result"],
                 info["black_rate"] or "", info["white_rate"] or "",
-                info["max_shuffle"],
+                info["max_shuffle"], info["style"],
             ])
 
         if i % 5000 == 0 or i == total:
@@ -291,7 +326,7 @@ def main():
         with open(report_path, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["file", "output", "verdict", "reason", "moves", "result",
-                        "black_rate", "white_rate", "max_shuffle"])
+                        "black_rate", "white_rate", "max_shuffle", "style"])
             w.writerows(report_rows)
         print(f"判定結果CSV: {report_path}")
 
@@ -299,6 +334,7 @@ def main():
     print(f"=== 結果 ({'dry-run' if args.dry_run else '移動' if args.move else 'コピー'}) ===")
     print(f"対象: {total} 件 / gg: {picked} 件 ({picked / total * 100:.1f}%)"
           + ("" if args.dry_run else f" -> {args.dest}/1.csa .. {args.dest}/{picked}.csa"))
+    print("  戦型: " + " / ".join(f"{STYLE_NAMES[k]} {picked_styles.get(k, 0)}" for k in STYLE_NAMES))
     print("--- 内訳 ---")
     for key, n in sorted(stats.items(), key=lambda kv: -kv[1]):
         print(f"  {key:<28} {n:>7}")
