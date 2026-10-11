@@ -22,7 +22,10 @@
     7. 大ポカなし     : 互角圏(±1500未満)から同一プレイヤーの評価値が1手で
                         max-swing(800) 以上ジャンプした対局は、ブランダーで
                         決まった質の低いゲームとして除外
-    8. 重複除外       : 同一ペアが同一の序盤(24手)をなぞった対局は
+    8. ウロウロなし   : 同じ駒が自分の手番で同じ2マスを連続往復した手数
+                        (A→B,B→A,A→B で3)が max-shuffle(3) 以上の対局は、
+                        手待ちが続く退屈なゲームとして除外
+    9. 重複除外       : 同一ペアが同一の序盤(24手)をなぞった対局は
                         最初の1局だけ採用 (--no-dedup で無効化)
 """
 
@@ -75,9 +78,12 @@ def parse_csa(path):
         "evals": [],             # (手数, 手番'+'/'-', 評価値) 実評価のみ
         "players": ["", ""],
         "opening": [],           # 重複判定用の序盤の指し手
+        "max_shuffle": 1,        # 同じ駒の連続往復の最長手数
     }
     marker_result = None
     mover = None
+    last_move = {}               # 手番ごとの直前の (移動元, 移動先, 駒)
+    shuffle_run = {"+": 1, "-": 1}
 
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -87,6 +93,15 @@ def parse_csa(path):
                 if m:
                     info["moves"] += 1
                     mover = m.group(1)
+                    frm, to, piece = line[1:3], line[3:5], line[5:7]
+                    # 自分の直前の手をそのまま戻した手なら往復が続いている
+                    if frm != "00" and last_move.get(mover) == (to, frm, piece):
+                        shuffle_run[mover] += 1
+                        if shuffle_run[mover] > info["max_shuffle"]:
+                            info["max_shuffle"] = shuffle_run[mover]
+                    else:
+                        shuffle_run[mover] = 1
+                    last_move[mover] = (frm, to, piece)
                     if len(info["opening"]) < DEDUP_PREFIX_MOVES:
                         info["opening"].append(line.strip())
             elif c == "'":
@@ -173,6 +188,8 @@ def judge(info, args, seen_openings):
         sw = max_contested_swing(evals)
         if sw >= args.max_swing:
             return False, f"blunder_swing({sw})"
+    if args.max_shuffle and info["max_shuffle"] >= args.max_shuffle:
+        return False, f"shuffle({info['max_shuffle']})"
 
     if args.dedup:
         key = (info["players"][0], info["players"][1], tuple(info["opening"]))
@@ -203,6 +220,10 @@ def main():
     ap.add_argument("--max-swing", type=int, default=800,
                     help="互角圏からの1手での評価値ジャンプ(大ポカ)の許容幅。"
                          "0で無効 (default: 800)")
+    ap.add_argument("--max-shuffle", type=int, default=3,
+                    help="同じ駒が自分の手番で同じ2マスを連続往復した手数"
+                         "(A→B,B→A,A→Bで3)がこれ以上の対局を除外。"
+                         "0で無効 (default: 3)")
     ap.add_argument("--no-dedup", dest="dedup", action="store_false",
                     help="同一ペア・同一序盤の重複除外を無効化")
     ap.add_argument("--report", default="ggpicker_report.csv",
@@ -235,7 +256,8 @@ def main():
             is_gg, reason = judge(info, args, seen_openings)
         except OSError as e:
             is_gg, reason = False, f"read_error({e})"
-            info = {"moves": 0, "result": "?", "black_rate": None, "white_rate": None}
+            info = {"moves": 0, "result": "?", "black_rate": None, "white_rate": None,
+                    "max_shuffle": ""}
 
         key = "gg" if is_gg else reason.split("(")[0]
         stats[key] = stats.get(key, 0) + 1
@@ -256,6 +278,7 @@ def main():
                 path.name, out_name, "gg" if is_gg else "reject", reason,
                 info["moves"], info["result"],
                 info["black_rate"] or "", info["white_rate"] or "",
+                info["max_shuffle"],
             ])
 
         if i % 5000 == 0 or i == total:
@@ -268,7 +291,7 @@ def main():
         with open(report_path, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["file", "output", "verdict", "reason", "moves", "result",
-                        "black_rate", "white_rate"])
+                        "black_rate", "white_rate", "max_shuffle"])
             w.writerows(report_rows)
         print(f"判定結果CSV: {report_path}")
 
